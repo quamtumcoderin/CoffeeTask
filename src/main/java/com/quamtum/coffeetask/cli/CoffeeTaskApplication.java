@@ -1,7 +1,8 @@
 package com.quamtum.coffeetask.cli;
 
-import com.quamtum.coffeetask.application.TaskService;
 import com.quamtum.coffeetask.application.TaskFilter;
+import com.quamtum.coffeetask.application.TaskService;
+import com.quamtum.coffeetask.cli.config.AppearanceConfig;
 import com.quamtum.coffeetask.domain.Task;
 import com.quamtum.coffeetask.infrastructure.json.JsonTaskRepository;
 import org.jline.reader.EndOfFileException;
@@ -21,110 +22,124 @@ import java.util.List;
 import java.util.Locale;
 
 public final class CoffeeTaskApplication {
-    private static final String RESET = "\u001B[0m";
-    private static final String MUTED = "\u001B[90m";
-    private static final String GREEN = "\u001B[32m";
-    private static final String YELLOW = "\u001B[33m";
-
     private CoffeeTaskApplication() {}
 
     public static void main(String[] args) throws IOException {
         CliOptions options = parseArgs(args);
         TaskService service = new TaskService(new JsonTaskRepository(options.taskFile()));
+        AppearanceConfig appearance = AppearanceConfig.load(options.configFile());
         try (Terminal terminal = TerminalBuilder.builder().system(true).build()) {
             if (options.command().isEmpty()) {
-                LineReader reader = LineReaderBuilder.builder().terminal(terminal).build();
-                printBanner(terminal, options.taskFile());
-                run(reader, terminal, service);
+                LineReader reader = LineReaderBuilder.builder()
+                        .terminal(terminal)
+                        .appName("coffee-task")
+                        .completer(new CoffeeTaskCompleter(service))
+                        .highlighter(new CoffeeTaskHighlighter(appearance))
+                        .build();
+                printBanner(terminal, options.taskFile(), options.configFile(), appearance);
+                run(reader, terminal, service, appearance);
             } else {
-                executeCommand(terminal, service, String.join(" ", options.command()));
+                executeCommand(terminal, service, appearance, String.join(" ", options.command()));
             }
         }
     }
 
     private static CliOptions parseArgs(String[] args) {
         Path taskFile = Path.of(System.getProperty("user.home"), ".coffeetask", "tasks.json");
+        Path configFile = Path.of(System.getProperty("user.home"), ".coffeetask", "config.json");
         List<String> command = new ArrayList<>();
         for (int i = 0; i < args.length; i++) {
-            if (args[i].equals("--file")) {
+            if (args[i].equals("--file") || args[i].equals("--config")) {
                 if (i + 1 >= args.length) {
-                    throw new IllegalArgumentException("Usage: coffee-task [--file <path>] [command]");
+                    throw new IllegalArgumentException("Usage: coffee-task [--file <path>] [--config <path>] [command]");
                 }
-                taskFile = Path.of(args[++i]);
+                if (args[i].equals("--file")) {
+                    taskFile = Path.of(args[++i]);
+                } else {
+                    configFile = Path.of(args[++i]);
+                }
             } else {
                 command.add(args[i]);
             }
         }
-        return new CliOptions(taskFile, List.copyOf(command));
+        return new CliOptions(taskFile, configFile, List.copyOf(command));
     }
 
-    private static void run(LineReader reader, Terminal terminal, TaskService service) throws IOException {
+    private static void run(
+            LineReader reader, Terminal terminal, TaskService service, AppearanceConfig appearance) throws IOException {
         boolean running = true;
         while (running) {
             try {
-                String line = reader.readLine(prompt());
-                running = executeCommand(terminal, service, line);
+                String line = reader.readLine(prompt(appearance));
+                running = executeCommand(terminal, service, appearance, line);
             } catch (UserInterruptException ignored) {
                 terminal.writer().println();
             } catch (EndOfFileException ignored) {
                 running = false;
             } catch (IllegalArgumentException | IOException e) {
-                error(terminal, e.getMessage());
+                error(terminal, appearance, e.getMessage());
             }
         }
         terminal.writer().println("  See you next time.");
         terminal.flush();
     }
 
-    private static boolean executeCommand(Terminal terminal, TaskService service, String line) throws IOException {
+    private static boolean executeCommand(
+            Terminal terminal, TaskService service, AppearanceConfig appearance, String line) throws IOException {
         String[] parts = line.trim().split("\\s+", 2);
         String command = parts[0].toLowerCase(Locale.ROOT);
         String argument = parts.length > 1 ? parts[1].trim() : "";
         switch (command) {
-            case "add" -> addTask(terminal, service, argument);
-            case "list", "ls" -> listTasks(terminal, service, argument);
-            case "done" -> completeTask(terminal, service, argument);
-            case "delete", "rm" -> deleteTask(terminal, service, argument);
+            case "add" -> addTask(terminal, service, appearance, argument);
+            case "list", "ls" -> listTasks(terminal, service, appearance, argument);
+            case "done" -> completeTask(terminal, service, appearance, argument);
+            case "delete", "rm" -> deleteTask(terminal, service, appearance, argument);
             case "clear", "cls" -> clearConsole(terminal);
-            case "help", "?" -> printHelp(terminal);
+            case "help", "?" -> printHelp(terminal, appearance);
             case "exit", "quit" -> {
                 return false;
             }
             case "" -> { }
-            default -> error(terminal, "Unknown command. Type 'help' to see available commands.");
+            default -> error(terminal, appearance, "Unknown command. Type 'help' to see available commands.");
         }
         return true;
     }
 
-    private static void addTask(Terminal terminal, TaskService service, String description) throws IOException {
+    private static void addTask(
+            Terminal terminal, TaskService service, AppearanceConfig appearance, String description) throws IOException {
         if (description.isBlank()) {
             throw new IllegalArgumentException("Usage: add <task description>");
         }
         Task task = service.add(unquote(description));
-        terminal.writer().println("  " + GREEN + "✓" + RESET + " Added " + task.description()
-                + " " + MUTED + "[" + shortId(task) + "]" + RESET);
+        terminal.writer().println("  " + color("✓", appearance.successStyle()) + " Added " + task.description()
+                + " " + color("[" + shortId(task) + "]", appearance.mutedStyle()));
         terminal.flush();
     }
 
-    private static void listTasks(Terminal terminal, TaskService service, String arguments) throws IOException {
+    private static void listTasks(
+            Terminal terminal, TaskService service, AppearanceConfig appearance, String arguments) throws IOException {
         List<Task> tasks = service.list(parseTaskFilter(arguments));
         if (tasks.isEmpty()) {
             String message = arguments.isBlank()
                     ? "No tasks yet. Add one with: add <description>"
                     : "No tasks match the selected filters.";
-            terminal.writer().println("  " + MUTED + message + RESET);
+            terminal.writer().println("  " + color(message, appearance.mutedStyle()));
             terminal.flush();
             return;
         }
         terminal.writer().println();
         for (Task task : tasks) {
-            String marker = task.completed() ? GREEN + "✓" + RESET : YELLOW + "○" + RESET;
-            String description = task.completed() ? MUTED + task.description() + RESET : task.description();
+            String marker = task.completed()
+                    ? color("✓", appearance.successStyle())
+                    : color("○", appearance.warningStyle());
+            String description = task.completed()
+                    ? color(task.description(), appearance.mutedStyle()) : task.description();
             terminal.writer().println("  " + marker + "  " + description + "  "
-                    + MUTED + "[" + shortId(task) + "]" + RESET);
+                    + color("[" + shortId(task) + "]", appearance.mutedStyle()));
         }
         terminal.writer().println();
-        terminal.writer().println("  " + MUTED + tasks.size() + (tasks.size() == 1 ? " task" : " tasks") + RESET);
+        terminal.writer().println("  " + color(
+                tasks.size() + (tasks.size() == 1 ? " task" : " tasks"), appearance.mutedStyle()));
         terminal.flush();
     }
 
@@ -205,29 +220,36 @@ public final class CoffeeTaskApplication {
         terminal.flush();
     }
 
-    private static void completeTask(Terminal terminal, TaskService service, String id) throws IOException {
+    private static void completeTask(
+            Terminal terminal, TaskService service, AppearanceConfig appearance, String id) throws IOException {
         Task task = service.complete(id);
-        terminal.writer().println("  " + GREEN + "✓" + RESET + " Completed " + task.description());
+        terminal.writer().println("  " + color("✓", appearance.successStyle()) + " Completed " + task.description());
         terminal.flush();
     }
 
-    private static void deleteTask(Terminal terminal, TaskService service, String id) throws IOException {
+    private static void deleteTask(
+            Terminal terminal, TaskService service, AppearanceConfig appearance, String id) throws IOException {
         service.delete(id);
-        terminal.writer().println("  " + GREEN + "✓" + RESET + " Task deleted.");
+        terminal.writer().println("  " + color("✓", appearance.successStyle()) + " Task deleted.");
         terminal.flush();
     }
 
-    private static void printBanner(Terminal terminal, Path taskFile) {
+    private static void printBanner(
+            Terminal terminal, Path taskFile, Path configFile, AppearanceConfig appearance) {
         terminal.writer().println();
-        terminal.writer().println("  " + style("COFFEE TASK", AttributedStyle.MAGENTA));
-        terminal.writer().println("  " + MUTED + "Your focused task list · " + taskFile.toAbsolutePath() + RESET);
-        terminal.writer().println("  " + MUTED + "Type 'help' for commands. Ctrl+C to cancel, Ctrl+D to exit." + RESET);
+        terminal.writer().println("  " + color("COFFEE TASK", appearance.accentStyle()));
+        terminal.writer().println("  " + color("Your focused task list · " + taskFile.toAbsolutePath(),
+                appearance.mutedStyle()));
+        terminal.writer().println("  " + color("Appearance config · " + configFile.toAbsolutePath(),
+                appearance.mutedStyle()));
+        terminal.writer().println("  " + color("Type 'help' for commands. Ctrl+C to cancel, Ctrl+D to exit.",
+                appearance.mutedStyle()));
         terminal.writer().println();
         terminal.flush();
     }
 
-    private static void printHelp(Terminal terminal) {
-        terminal.writer().println("  " + style("COMMANDS", AttributedStyle.CYAN));
+    private static void printHelp(Terminal terminal, AppearanceConfig appearance) {
+        terminal.writer().println("  " + color("COMMANDS", appearance.accentStyle()));
         terminal.writer().println("  add <description>  Create a task");
         terminal.writer().println("  list [--status all|open|completed] [--search text]");
         terminal.writer().println("  done <id>           Mark a task complete");
@@ -235,23 +257,23 @@ public final class CoffeeTaskApplication {
         terminal.writer().println("  clear               Clear the terminal");
         terminal.writer().println("  help                Show this help");
         terminal.writer().println("  exit                Quit");
+        terminal.writer().println("  Customize colors in ~/.coffeetask/config.json or pass --config <path>");
         terminal.flush();
     }
 
-    private static String prompt() {
+    private static String prompt(AppearanceConfig appearance) {
         return new AttributedStringBuilder()
-                .style(AttributedStyle.DEFAULT.foreground(AttributedStyle.BLACK)
-                        .background(AttributedStyle.YELLOW).bold())
-                .append(" coffee-task ")
-                .style(AttributedStyle.DEFAULT.foreground(AttributedStyle.YELLOW).bold())
+                .style(appearance.promptStyle())
+                .append(" " + appearance.promptLabel() + " ")
+                .style(appearance.accentStyle())
                 .append("❯ ")
                 .style(AttributedStyle.DEFAULT)
                 .toAnsi();
     }
 
-    private static String style(String text, int color) {
+    private static String color(String text, AttributedStyle style) {
         return new AttributedStringBuilder()
-                .style(AttributedStyle.DEFAULT.foreground(color).bold())
+                .style(style)
                 .append(text)
                 .style(AttributedStyle.DEFAULT)
                 .toAnsi();
@@ -269,10 +291,10 @@ public final class CoffeeTaskApplication {
         return value;
     }
 
-    private static void error(Terminal terminal, String message) {
-        terminal.writer().println("  " + "\u001B[31m" + "✗ " + message + RESET);
+    private static void error(Terminal terminal, AppearanceConfig appearance, String message) {
+        terminal.writer().println("  " + color("✗ " + message, appearance.errorStyle()));
         terminal.flush();
     }
 
-    private record CliOptions(Path taskFile, List<String> command) {}
+    private record CliOptions(Path taskFile, Path configFile, List<String> command) {}
 }

@@ -1,0 +1,11 @@
+{
+  "promptLabel": "coffee-task",
+  "promptForeground": "#111827",
+  "promptBackground": "#F9C74F",
+  "accentColor": "#F9C74F",
+  "commandColor": "#7FDBCA",
+  "successColor": "#A6E3A1",
+  "warningColor": "#F9C74F",
+  "errorColor": "#F38BA8",
+  "mutedColor": "#8B949E"
+}
